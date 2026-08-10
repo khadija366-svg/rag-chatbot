@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -44,6 +45,60 @@ def build_context_blocks(documents: list[dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
+
+# Phrases the model sometimes uses to hedge/retract a fact it already
+# stated, instead of using the literal config.NOT_FOUND_MESSAGE string.
+# Matched case-insensitively against the tail of the answer.
+_HEDGE_PATTERNS = [
+    r"isn'?t (directly )?(found|answered|stated|mentioned|specified)",
+    r"not (directly |explicitly )?(found|answered|stated|mentioned|specified)",
+    r"no direct mention",
+    r"the information (isn'?t|is not) (directly )?found",
+    r"is not directly answered",
+    r"based on (the )?(provided )?evidence,? the answer is not",
+]
+_HEDGE_RE = re.compile("|".join(_HEDGE_PATTERNS), re.IGNORECASE)
+
+
+def _resolve_self_contradiction(answer: str) -> str:
+    """
+    Safety net for cases where the model states a supported answer and then
+    also hedges/retracts it, despite the prompt explicitly forbidding this.
+    Catches both the literal config.NOT_FOUND_MESSAGE string AND paraphrased
+    hedges (e.g. "the information isn't directly found") that express the
+    same contradiction in different words. If a hedge appears alongside
+    other substantive content, the earlier content is the real answer --
+    keep that and drop the contradictory tail.
+    """
+    not_found = config.NOT_FOUND_MESSAGE.strip()
+
+    if answer == not_found:
+        return answer
+
+    # Split into sentences so we can find where the hedge starts, whether
+    # it's the literal canonical message or a paraphrased equivalent.
+    sentences = re.split(r"(?<=[.!?])\s+", answer)
+
+    hedge_start = None
+    for i, sentence in enumerate(sentences):
+        if not_found in sentence or _HEDGE_RE.search(sentence):
+            hedge_start = i
+            break
+
+    if hedge_start is None:
+        return answer
+
+    before = " ".join(sentences[:hedge_start]).strip()
+    if len(before) >= 20:
+        logger.warning(
+            "Model answer contained both a substantive response and a "
+            "hedge/disclaimer; dropping the contradictory tail."
+        )
+        return before
+
+    return answer
+
+
 def generate_answer(question: str, documents: list[dict[str, Any]]) -> str:
     if not documents:
         return config.NOT_FOUND_MESSAGE
@@ -64,7 +119,16 @@ QUESTION
 RULES
 - Answer ONLY using the evidence above.
 - Distinguish supported facts from inference.
-- If the evidence is insufficient, reply exactly:
+- Evidence that uses different wording than the question still counts as
+  support, as long as the meaning clearly matches (for example, a specific
+  place name in the evidence can answer a question phrased more generally,
+  such as "the marketplace" or "downtown").
+- Your response must be EITHER a direct answer OR the not-found message
+  below -- never both. If any part of the evidence answers the question,
+  give that answer and stop; do not also add the not-found message
+  afterward as a hedge. Decide once, before writing anything.
+- If, and only if, none of the evidence answers the question, reply with
+  exactly this and nothing else:
   "{config.NOT_FOUND_MESSAGE}"
 - Do not use general world knowledge to fill gaps.
 - If evidence conflicts, explain the conflict instead of inventing a resolution.
@@ -85,7 +149,8 @@ RULES
                 max_tokens=config.GROQ_MAX_TOKENS,
             )
             content = response.choices[0].message.content
-            return content.strip() if content else config.NOT_FOUND_MESSAGE
+            answer = content.strip() if content else config.NOT_FOUND_MESSAGE
+            return _resolve_self_contradiction(answer)
         except (httpx.TimeoutException, httpx.TransportError, ConnectionError, OSError) as exc:
             last_error = exc
             if attempt >= config.GROQ_MAX_RETRIES:
