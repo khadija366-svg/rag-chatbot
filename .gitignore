@@ -14,9 +14,13 @@ __pycache__/
 # Generated RAG data
 vectorstore/
 metadata/
+data/
 
 # Streamlit cache
 .streamlit/
+
+# Evaluation output
+evaluation/report.json
 
 # Operating system files
 .DS_Store

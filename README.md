@@ -1,148 +1,155 @@
-# 📚 PDF Research Paper Chatbot (RAG)
+# AI Research Paper RAG Chatbot
 
-A Retrieval-Augmented Generation (RAG) chatbot built with Streamlit that allows users to upload research papers in PDF format and ask questions about their contents using an LLM.
+Production-oriented Retrieval-Augmented Generation chatbot for research PDFs.
 
-The chatbot extracts text from uploaded PDFs, creates embeddings, stores them in a FAISS vector database, retrieves the most relevant chunks for a user query, and generates answers using the Groq API.
+## Features
 
----
+- Robust PDF validation, extraction, and cleaning
+- Semantic chunking with size control
+- Dense FAISS retrieval + BM25 lexical retrieval
+- Reciprocal Rank Fusion (RRF)
+- Cross-encoder reranking
+- Context compression and deduplication
+- Grounded Groq generation with source/page citations
+- Evidence guard to avoid unsupported answers
+- Retrieval evaluation framework
+- Atomic storage writes, file locking, and index/metadata validation
 
-## ✨ Features
+## Architecture
 
-- Upload PDF research papers
-- Automatic text extraction using pdfplumber
-- Recursive text chunking
-- SentenceTransformer embeddings
-- FAISS vector database for semantic search
-- Retrieval-Augmented Generation (RAG)
-- Answers generated with Groq Llama 3.3 70B
-- Displays retrieved source pages
-- Prevents duplicate PDF uploads
-- Modular project architecture
-
----
-
-## 🛠 Tech Stack
-
-- Python
-- Streamlit
-- FAISS
-- Sentence Transformers
-- LangChain Text Splitters
-- pdfplumber
-- Groq API
-- python-dotenv
-
----
-
-## 📂 Project Structure
-
-```
-rag-chatbot/
-│
-├── app.py
-├── services/
-│   ├── embeddings.py
-│   ├── generator.py
-│   ├── ingestion.py
-│   └── retriever.py
-│
-├── utils/
-│   └── storage.py
-│
-├── metadata/
-├── vectorstore/
-├── .env
-├── requirements.txt
-└── README.md
+```text
+Upload PDF -> extraction -> chunking -> embeddings -> FAISS + metadata + BM25
+Question -> hybrid retrieval -> reranking -> compression -> grounded LLM -> answer + sources
 ```
 
----
+## Clean Start
 
-## ⚙️ Installation
-
-Clone the repository
+A fresh clone should not contain generated indexes, uploaded PDFs, or secrets:
 
 ```bash
-git clone <repository-url>
+git clone <repo-url>
 cd rag-chatbot
-```
-
-Create a virtual environment
-
-```bash
 python -m venv .venv
-```
-
-Activate it
-
-Windows
-
-```bash
 .venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
 ```
 
-Install dependencies
+Set `GROQ_API_KEY` in `.env`.
+
+The following paths are generated at runtime and are excluded from git/docker builds:
+
+- `vectorstore/` — FAISS index
+- `metadata/` — chunk metadata, document registry, BM25 index
+- `data/` — optional local PDF uploads
+- `.env` — local secrets
+
+To reset to a clean state on an existing machine:
 
 ```bash
-pip install -r requirements.txt
+rmdir /s /q vectorstore metadata
+del .env
+copy .env.example .env
 ```
 
----
+Then set a fresh `GROQ_API_KEY` and re-upload PDFs.
 
-## 🔑 Environment Variables
+Security note: if a Groq API key was ever committed or shared, rotate it in the Groq dashboard before deploying.
 
-Create a `.env` file in the project root.
-
-```
-GROQ_API_KEY=your_api_key_here
-```
-
----
-
-## ▶️ Run the Application
+## Run Locally
 
 ```bash
 streamlit run app.py
 ```
 
----
+The app validates `GROQ_API_KEY` and warms up retrieval models before accepting input.
 
-## 🚀 How It Works
+## Rebuild Index
 
-1. Upload a PDF.
-2. Extract text from every page.
-3. Split text into chunks.
-4. Generate embeddings.
-5. Store embeddings in a FAISS index.
-6. Ask questions.
-7. Retrieve relevant chunks.
-8. Generate an answer using the retrieved context.
+If chunk metadata exists but the FAISS index is missing, corrupted, or incompatible:
 
----
+```bash
+python scripts/rebuild_index.py
+```
 
-## 📌 Notes
+This rebuilds vectors from `metadata/chunks.pkl` and refreshes the persisted BM25 index.
 
-- The `metadata/` and `vectorstore/` folders are generated automatically after uploading PDFs.
-- These generated files are excluded from Git using `.gitignore`.
-- Upload at least one PDF before asking questions.
+Important:
 
----
+- Rebuilding from chunks does **not** re-extract PDFs.
+- After changing extraction/chunking/embedding logic, re-upload PDFs or rebuild the index.
 
-## 🔮 Future Improvements
+## Run Tests
 
-- Support multiple uploaded PDFs simultaneously
-- Chat history
-- Hybrid search (keyword + vector)
-- Citation highlighting
-- Streaming responses
-- Docker deployment
+```bash
+python -m unittest discover -v
+python -m pip check
+```
 
----
+## Run Evaluation
 
-## 👩‍💻 Author
+Index your PDFs first, then:
 
-**Khadija Tul Kubra**
+```bash
+python -m evaluation.evaluator --output evaluation/report.json
+```
 
-Software Engineering Student
+The evaluation dataset lives in `evaluation/dataset.py` and expects the listed PDF filenames/pages to be indexed.
 
-Interested in AI Engineering, Retrieval-Augmented Generation (RAG), and Generative AI.
+## Docker
+
+```bash
+docker build -t rag-chatbot .
+docker run -p 8501:8501 --env-file .env rag-chatbot
+```
+
+Models are downloaded during the Docker build, not on the first user query.
+
+## Environment Variables
+
+- `GROQ_API_KEY` (required) — Groq API key for answer generation
+- `DEBUG_MODE` (optional, default `false`) — show retrieval scores and pipeline timings
+- `HF_HUB_DOWNLOAD_TIMEOUT` (optional, default `120`) — Hugging Face download timeout in seconds
+- `HF_HUB_ETAG_TIMEOUT` (optional, default `30`) — Hugging Face etag timeout in seconds
+
+## Known Limitations
+
+- No OCR for scanned PDFs
+- Pickle metadata is not encrypted at rest
+- Evaluation requires locally indexed PDFs matching the dataset filenames
+- No FastAPI layer yet; n8n integration should call future `/ingest`, `/query`, `/health` endpoints
+
+## Future n8n Integration
+
+Recommended external API surface:
+
+- `POST /ingest`
+- `POST /query`
+- `GET /health`
+
+The Python app remains the core RAG engine; n8n should orchestrate around it.
+
+## Project Structure
+
+```text
+app.py
+config.py
+services/
+  pdf_extraction.py
+  semantic_chunker.py
+  embeddings.py
+  ingestion.py
+  retriever.py
+  bm25_retriever.py
+  hybrid_retriever.py
+  reranker.py
+  context_compressor.py
+  evidence_guard.py
+  query_pipeline.py
+  generator.py
+  startup.py
+utils/storage.py
+evaluation/
+scripts/rebuild_index.py
+tests/
+```
